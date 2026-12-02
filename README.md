@@ -41,6 +41,12 @@ Grouped into packs that can be enabled/disabled independently (see
 | files | on | `upload`, `download` |
 | perf | off | *(planned: trace / heapsnapshot)* |
 
+## Keyboard input
+
+`interact`'s `key` action (and the `key` step) emits real `Input.dispatchKeyEvent` events. A named key (`Enter`, `Tab`, `Escape`, `ArrowUp`, `F5`, …) uses a fixed key table. A **single character** is looked up in an embedded US-layout table (derived from Puppeteer's `USKeyboardLayout`) and sent with a matching `code`, `key`, `text` and Windows virtual-key code, adding the Shift modifier for capitals and shifted symbols — so `e.code` / `e.keyCode` are correct instead of empty. Characters outside the US layout fall back to a text-only event.
+
+> If `type` (which uses `Input.insertText`) fires no `keydown` on your target, use `key` — it goes through the real key pipeline. A future flag may override the per-character `code` from `navigator.keyboard.getLayoutMap()` for non-US keyboards; the embedded table is the offline / non-secure-context fallback and is always used for `keyCode`.
+
 ## Build
 
 ```sh

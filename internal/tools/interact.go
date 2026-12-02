@@ -300,6 +300,74 @@ func normKeyName(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
+// usKey is the US-layout definition for one character, derived from Puppeteer's
+// USKeyboardLayout (_keyDefinitions). keyCode is the Windows virtual-key code
+// that Input.dispatchKeyEvent copies into KeyboardEvent.keyCode/which — Chrome
+// never derives those from key/code, so we must supply it — and shift marks the
+// characters that need the Shift modifier on a US keyboard. Used only for
+// single-character key steps; named keys (Enter, Tab, ArrowUp, F5, ...) still
+// come from keymap.
+type usKey struct {
+	code    string
+	key     string
+	keyCode int
+	shift   bool
+}
+
+var usKeymap = buildUSKeymap()
+
+func buildUSKeymap() map[rune]usKey {
+	m := make(map[rune]usKey, 96)
+	for i := 0; i < 26; i++ {
+		lo := rune('a' + i)
+		up := rune('A' + i)
+		code := "Key" + string(up)
+		kc := 65 + i
+		m[lo] = usKey{code, string(lo), kc, false}
+		m[up] = usKey{code, string(up), kc, true}
+	}
+	for i := 0; i < 10; i++ {
+		r := rune('0' + i)
+		m[r] = usKey{"Digit" + string(r), string(r), 48 + i, false}
+	}
+	for _, s := range []struct {
+		ch   rune
+		code string
+		vk   int
+	}{
+		{'!', "Digit1", 49}, {'@', "Digit2", 50}, {'#', "Digit3", 51},
+		{'$', "Digit4", 52}, {'%', "Digit5", 53}, {'^', "Digit6", 54},
+		{'&', "Digit7", 55}, {'*', "Digit8", 56}, {'(', "Digit9", 57},
+		{')', "Digit0", 48},
+	} {
+		m[s.ch] = usKey{s.code, string(s.ch), s.vk, true}
+	}
+	m[' '] = usKey{"Space", " ", 32, false}
+	m['-'] = usKey{"Minus", "-", 189, false}
+	m['_'] = usKey{"Minus", "_", 189, true}
+	m['='] = usKey{"Equal", "=", 187, false}
+	m['+'] = usKey{"Equal", "+", 187, true}
+	m['['] = usKey{"BracketLeft", "[", 219, false}
+	m['{'] = usKey{"BracketLeft", "{", 219, true}
+	m[']'] = usKey{"BracketRight", "]", 221, false}
+	m['}'] = usKey{"BracketRight", "}", 221, true}
+	m['\\'] = usKey{"Backslash", "\\", 220, false}
+	m['|'] = usKey{"Backslash", "|", 220, true}
+	m[';'] = usKey{"Semicolon", ";", 186, false}
+	m[':'] = usKey{"Semicolon", ":", 186, true}
+	m['\''] = usKey{"Quote", "'", 222, false}
+	m['"'] = usKey{"Quote", "\"", 222, true}
+	m[','] = usKey{"Comma", ",", 188, false}
+	m['<'] = usKey{"Comma", "<", 188, true}
+	m['.'] = usKey{"Period", ".", 190, false}
+	m['>'] = usKey{"Period", ">", 190, true}
+	m['/'] = usKey{"Slash", "/", 191, false}
+	m['?'] = usKey{"Slash", "?", 191, true}
+	m['`'] = usKey{"Backquote", "`", 192, false}
+	m['~'] = usKey{"Backquote", "~", 192, true}
+	return m
+}
+
 func modsMask(mods []string) int {
 	var m int
 	for _, x := range mods {
@@ -591,7 +659,22 @@ func (c *Core) doKeyStep(ctx context.Context, page *cdp.Client, st *interactStep
 		return st.Key, nil
 	}
 	if rs := []rune(name); len(rs) == 1 {
-		ch := string(rs)
+		r := rs[0]
+		ch := string(r)
+		if u, ok := usKeymap[r]; ok {
+			m := mods
+			if u.shift {
+				m |= 8 // shift
+			}
+			if err := dispatchKey(ctx, page, "keyDown", u.key, u.code, u.keyCode, ch, m); err != nil {
+				return "", err
+			}
+			if err := dispatchKey(ctx, page, "keyUp", u.key, u.code, u.keyCode, "", m); err != nil {
+				return "", err
+			}
+			return "char " + ch, nil
+		}
+		// Not on the US layout (non-Latin / composed glyphs): best-effort text.
 		if err := dispatchKey(ctx, page, "keyDown", ch, "", 0, ch, mods); err != nil {
 			return "", err
 		}
