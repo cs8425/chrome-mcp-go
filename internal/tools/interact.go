@@ -263,22 +263,35 @@ var keymap = buildKeymap()
 
 func buildKeymap() map[string]keySpec {
 	m := map[string]keySpec{
-		"enter":      {"Enter", "Enter", 13},
-		"tab":        {"Tab", "Tab", 9},
-		"escape":     {"Escape", "Escape", 27},
-		"space":      {" ", "Space", 32},
-		" ":          {" ", "Space", 32},
-		"backspace":  {"Backspace", "Backspace", 8},
-		"delete":     {"Delete", "Delete", 46},
-		"insert":     {"Insert", "Insert", 45},
-		"home":       {"Home", "Home", 36},
-		"end":        {"End", "End", 35},
-		"pageup":     {"PageUp", "PageUp", 33},
-		"pagedown":   {"PageDown", "PageDown", 34},
-		"arrowup":    {"ArrowUp", "ArrowUp", 38},
-		"arrowdown":  {"ArrowDown", "ArrowDown", 40},
-		"arrowleft":  {"ArrowLeft", "ArrowLeft", 37},
-		"arrowright": {"ArrowRight", "ArrowRight", 39},
+		"enter":        {"Enter", "Enter", 13},
+		"tab":          {"Tab", "Tab", 9},
+		"escape":       {"Escape", "Escape", 27},
+		"space":        {" ", "Space", 32},
+		" ":            {" ", "Space", 32},
+		"backspace":    {"Backspace", "Backspace", 8},
+		"delete":       {"Delete", "Delete", 46},
+		"insert":       {"Insert", "Insert", 45},
+		"home":         {"Home", "Home", 36},
+		"end":          {"End", "End", 35},
+		"pageup":       {"PageUp", "PageUp", 33},
+		"pagedown":     {"PageDown", "PageDown", 34},
+		"arrowup":      {"ArrowUp", "ArrowUp", 38},
+		"arrowdown":    {"ArrowDown", "ArrowDown", 40},
+		"arrowleft":    {"ArrowLeft", "ArrowLeft", 37},
+		"arrowright":   {"ArrowRight", "ArrowRight", 39},
+		"controlleft":  {"Control", "ControlLeft", 17},
+		"controlright": {"Control", "ControlRight", 17},
+		"control":      {"Control", "ControlLeft", 17},
+		"shiftleft":    {"Shift", "ShiftLeft", 16},
+		"shiftright":   {"Shift", "ShiftRight", 16},
+		"shift":        {"Shift", "ShiftLeft", 16},
+		"altleft":      {"Alt", "AltLeft", 18},
+		"altright":     {"Alt", "AltRight", 18},
+		"alt":          {"Alt", "AltLeft", 18},
+		"metaleft":     {"Meta", "MetaLeft", 91},
+		"metaright":    {"Meta", "MetaRight", 92},
+		"meta":         {"Meta", "MetaLeft", 91},
+		"contextmenu":  {"ContextMenu", "ContextMenu", 93},
 	}
 	for i := 0; i < 12; i++ {
 		name := fmt.Sprintf("f%d", i+1)
@@ -289,6 +302,8 @@ func buildKeymap() map[string]keySpec {
 		"return": "enter", "esc": "escape", "del": "delete",
 		"pgup": "pageup", "pgdn": "pagedown",
 		"up": "arrowup", "down": "arrowdown", "left": "arrowleft", "right": "arrowright",
+		"ctrl": "control", "option": "alt", "cmd": "meta", "super": "meta",
+		"win": "meta", "windows": "meta", "menu": "contextmenu",
 	} {
 		if spec, ok := m[target]; ok {
 			m[a] = spec
@@ -576,6 +591,10 @@ func (c *Core) runStep(ctx context.Context, page *cdp.Client, st *interactStep, 
 
 	case "key":
 		return c.doKeyStep(ctx, page, st)
+	case "keydown":
+		return c.doKeyPhase(ctx, page, st, "keyDown")
+	case "keyup":
+		return c.doKeyPhase(ctx, page, st, "keyUp")
 
 	case "scroll":
 		if st.To != "" {
@@ -693,6 +712,55 @@ func (c *Core) doKeyStep(ctx context.Context, page *cdp.Client, st *interactStep
 	return "", fmt.Errorf("unknown key %q; use do:%q for text", st.Key, "type")
 }
 
+// keyKind classifies a step key target for lookupKey.
+const (
+	keyNamed     = 1
+	keyUSChar    = 2
+	keyOtherChar = 3
+)
+
+// lookupKey resolves a step key name to the fields Input.dispatchKeyEvent
+// needs: logical key, physical code, Windows vk code, optional keyDown text,
+// and whether a US Shift modifier is required. kind==0 means unknown.
+func lookupKey(name string) (key, code, text string, vk int, shift bool, kind int) {
+	if spec, ok := keymap[normKeyName(name)]; ok {
+		return spec.key, spec.code, "", spec.vk, false, keyNamed
+	}
+	if rs := []rune(name); len(rs) == 1 {
+		if u, ok := usKeymap[rs[0]]; ok {
+			return u.key, u.code, string(rs), u.keyCode, u.shift, keyUSChar
+		}
+		return string(rs), "", string(rs), 0, false, keyOtherChar
+	}
+	return "", "", "", 0, false, 0
+}
+
+// doKeyPhase emits ONE keyDown or keyUp (not both), so callers can hold several
+// keys at once and release them at different times: multi-key chords, WASD
+// strafing, charged/hold inputs. Modifier state is carried per event via mods
+// (the browser does not inherit it between synthetic events).
+func (c *Core) doKeyPhase(ctx context.Context, page *cdp.Client, st *interactStep, phase string) (string, error) {
+	name := strings.TrimSpace(st.Key)
+	if name == "" {
+		return "", fmt.Errorf("key step needs key")
+	}
+	key, code, text, vk, shift, kind := lookupKey(name)
+	if kind == 0 {
+		return "", fmt.Errorf("unknown key %q; use do:%q for text", st.Key, "type")
+	}
+	mods := modsMask(st.Mods)
+	if shift {
+		mods |= 8
+	}
+	if phase == "keyUp" {
+		text = ""
+	}
+	if err := dispatchKey(ctx, page, phase, key, code, vk, text, mods); err != nil {
+		return "", err
+	}
+	return phase + " " + st.Key, nil
+}
+
 // Human single-keypress dwell (keyDown->keyUp) clusters around ~90 ms (mean
 // ~90 ms, sd ~15 ms per keystroke-dynamics data) rather than spreading flat.
 // Physically large keys are held noticeably longer - Space the most, then
@@ -794,7 +862,7 @@ func seededRand(m motion, fallback *rand.Rand) *rand.Rand {
 // the items schema of "steps" and merged into the top level for single-action
 // mode, so the two stay in sync.
 var interactStepProps = map[string]mcptransport.Schema{
-	"do":       {Type: mcptransport.TypeString, Description: "click|tap|hover|move|drag|swipe|pinch|rotate|type|key|scroll|wait (inferred from the fields if omitted)", Enum: []string{"click", "tap", "hover", "move", "drag", "swipe", "pinch", "rotate", "type", "key", "scroll", "wait"}},
+	"do":       {Type: mcptransport.TypeString, Description: "click|tap|hover|move|drag|swipe|pinch|rotate|type|key|keydown|keyup|scroll|wait (inferred from the fields if omitted)", Enum: []string{"click", "tap", "hover", "move", "drag", "swipe", "pinch", "rotate", "type", "key", "keydown", "keyup", "scroll", "wait"}},
 	"kind":     {Type: mcptransport.TypeString, Description: `alias for "do"`},
 	"selector": {Type: mcptransport.TypeString, Description: "element selector (click/hover/type focus)"},
 	"at":       {Type: mcptransport.TypeString, Description: `viewport point "x,y" or a selector (click/hover/scroll origin)`},
@@ -808,7 +876,7 @@ var interactStepProps = map[string]mcptransport.Schema{
 	"text":     {Type: mcptransport.TypeString, Description: "type: text to insert (any Unicode; uses Input.insertText)"},
 	"key":      {Type: mcptransport.TypeString, Description: "key: key name (Enter, Tab, Escape, ArrowUp, F1-F12, ...) or a single char"},
 	"mods":     {Type: mcptransport.TypeArray, Items: &mcptransport.Schema{Type: mcptransport.TypeString}, Description: "key modifiers: ctrl|shift|alt|meta"},
-	"hold":     {Type: mcptransport.TypeNumber, Description: "key: ms to keep the key held down before releasing. Omit for a human-like random ~55-140ms dwell (needed by rAF-polling games/emulators); set 0 for instant down+up."},
+	"hold":     {Type: mcptransport.TypeNumber, Description: "key: ms to keep the key held down before releasing (the key action only; keydown/keyup manage their own timing). Omit for a human-like ~90ms random dwell (needed by rAF-polling games/emulators); set 0 for instant down+up."},
 	"dx":       {Type: mcptransport.TypeNumber, Description: "scroll: horizontal delta px"},
 	"dy":       {Type: mcptransport.TypeNumber, Description: "scroll: vertical delta px (positive=down)"},
 	"ms":       {Type: mcptransport.TypeNumber, Description: "wait: fixed milliseconds"},
@@ -844,7 +912,7 @@ func interactTopProps() map[string]mcptransport.Schema {
 
 var interactTool = &mcptransport.Tool{
 	Name:        "interact",
-	Description: "Run interaction on the current tab, either a batched steps[] sequence or ONE inline action given directly (press_key-style): {key:\"Enter\"}, {text:\"hi\"}, {selector:\"#x\"}=click, {from,to}=drag, {dx,dy}=scroll, {ms}=wait. Each step (or the single action) names a \"do\": click|tap|hover|move|drag|swipe|type|key|scroll|wait — inferred from the fields if omitted. Endpoints (at/from/to) are a CSS selector or an \"x,y\" point. Motion (drag/swipe) uses an easing curve (linear|easeIn|easeOut|easeInOut|cubic-bezier(x1,y1,x2,y2)), duration, optional jitter and seed; omit for human-like defaults. key uses a name (Enter, Tab, Escape, arrows, F1-F12, ...) with optional mods; a single printable char also works, otherwise use type. pinch {scale} and rotate {angle} drive two touch points around a center (on/at, default viewport center). stopOnError defaults true.",
+	Description: "Run interaction on the current tab, either a batched steps[] sequence or ONE inline action given directly (press_key-style): {key:\"Enter\"}, {text:\"hi\"}, {selector:\"#x\"}=click, {from,to}=drag, {dx,dy}=scroll, {ms}=wait. Each step (or the single action) names a \"do\": click|tap|hover|move|drag|swipe|type|key|scroll|wait — inferred from the fields if omitted. Endpoints (at/from/to) are a CSS selector or an \"x,y\" point. Motion (drag/swipe) uses an easing curve (linear|easeIn|easeOut|easeInOut|cubic-bezier(x1,y1,x2,y2)), duration, optional jitter and seed; omit for human-like defaults. key uses a name (Enter, Tab, Escape, arrows, F1-F12, ...) with optional mods; a single printable char also works, otherwise use type. Use do=keydown or do=keyup to hold a key down (and release it later) so several keys can be held at once and released independently (multi-key chords, WASD strafing, charged inputs, games). pinch {scale} and rotate {angle} drive two touch points around a center (on/at, default viewport center). stopOnError defaults true.",
 	InputSchema: mcptransport.Schema{
 		Type:       mcptransport.TypeObject,
 		Properties: interactTopProps(),

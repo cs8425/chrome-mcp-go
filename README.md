@@ -49,6 +49,23 @@ Grouped into packs that can be enabled/disabled independently (see
 
 Each key press is held down before it is released for a **human-like dwell** drawn from a normal distribution centered on **~90 ms (sd ~15 ms)** — clustered around the mean, not spread flat. Physically larger keys are held longer: **Space ~125 ms, Enter/Backspace/Tab ~110 ms**, letters/symbols ~90 ms. This matters because rAF-polling apps — games / emulators such as **EmulatorJS**, which sample button state once per animation frame — never observe an instant `keyDown`+`keyUp` issued back-to-back in the same frame. Pass `hold` (ms) to pin the hold duration for a step (e.g. a charged/directional input), or `hold: 0` for the old instant down+up.
 
+**Press-and-hold (the point of an `interact` tool — games / keyboard control).** `do: "keydown"` fires only a `keyDown`, `do: "keyup"` only a `keyUp`, so you can hold several keys at once and release them independently. Modifier keys are addressable (`Control`/`Shift`/`Alt`/`Meta`, plus `…Left`/`…Right`; aliases `ctrl`/`shift`/`alt`/`cmd`/`super`/`win`).
+
+```jsonc
+// W held, then W+A together, then W up while A stays held (diagonal → straight)
+{"steps":[
+  {"do":"keydown","key":"w"},
+  {"do":"wait","ms":400},
+  {"do":"keydown","key":"a"},
+  {"do":"wait","ms":400},
+  {"do":"keyup","key":"w"},
+  {"do":"wait","ms":400},
+  {"do":"keyup","key":"a"}
+]}
+```
+
+For a chord that a page detects via **real** modifier events (or a game polling keyCodes), do `keydown control` → `key c` (carry `mods:["ctrl"]` so the `c` event also reports `ctrlKey`) → `keyup control` — the browser does **not** inherit modifier state between synthetic events, so set `mods` on each step that needs it. A plain `key` step is still the convenience down + dwell + up.
+
 ## Build
 
 ```sh
