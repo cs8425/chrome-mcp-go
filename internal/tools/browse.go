@@ -83,7 +83,7 @@ func mouse(ctx context.Context, page *cdp.Client, typ string, x, y float64, butt
 
 var pointerTool = &mcptransport.Tool{
 	Name:        "pointer",
-	Description: "Mouse actions on the current tab: click, hover, dblclick, rightclick. Address an element by CSS selector or an explicit x,y viewport point.",
+	Description: "Mouse actions on the current tab: click, hover, dblclick, rightclick. Address an element by CSS selector or an explicit x,y viewport point. Clicks hold the button for a human-like ~65ms before releasing (pass hold:ms to override, 0 for instant) so rAF-polling canvas apps/games register the press, not just DOM onclick.",
 	InputSchema: mcptransport.Schema{
 		Type: mcptransport.TypeObject,
 		Properties: map[string]mcptransport.Schema{
@@ -94,6 +94,7 @@ var pointerTool = &mcptransport.Tool{
 			},
 			"selector": {Type: mcptransport.TypeString, Description: "CSS selector of the target element"},
 			"at":       {Type: mcptransport.TypeString, Description: `explicit viewport point "x,y" (overrides selector)`},
+			"hold":     {Type: mcptransport.TypeNumber, Description: "click/dblclick/rightclick: ms the button stays down before release. Omit = human-like ~65ms (helps rAF-polling canvas/apps); 0 = instant down+up."},
 		},
 		Required: []string{"action"},
 	},
@@ -101,9 +102,10 @@ var pointerTool = &mcptransport.Tool{
 
 func (c *Core) pointer(ctx context.Context, call *mcptransport.Call) (*mcptransport.ToolResult, error) {
 	var a struct {
-		Action   string `json:"action"`
-		Selector string `json:"selector"`
-		At       string `json:"at"`
+		Action   string   `json:"action"`
+		Selector string   `json:"selector"`
+		At       string   `json:"at"`
+		Hold     *float64 `json:"hold"`
 	}
 	if err := json.Unmarshal(call.Arguments, &a); err != nil {
 		return mcptransport.ResultError("bad arguments: " + err.Error()), nil
@@ -136,20 +138,26 @@ func (c *Core) pointer(ctx context.Context, call *mcptransport.Call) (*mcptransp
 		}
 	}
 
+	dwell := pressDwell(a.Hold)
 	switch a.Action {
 	case "click":
 		_ = mouse(ctx, page, "mouseMoved", x, y, "", 0)
 		_ = mouse(ctx, page, "mousePressed", x, y, "left", 1)
+		sleepCtx(ctx, dwell)
 		_ = mouse(ctx, page, "mouseReleased", x, y, "left", 1)
 	case "dblclick":
 		_ = mouse(ctx, page, "mouseMoved", x, y, "", 0)
 		_ = mouse(ctx, page, "mousePressed", x, y, "left", 1)
+		sleepCtx(ctx, dwell)
 		_ = mouse(ctx, page, "mouseReleased", x, y, "left", 1)
+		sleepCtx(ctx, dwell)
 		_ = mouse(ctx, page, "mousePressed", x, y, "left", 2)
+		sleepCtx(ctx, dwell)
 		_ = mouse(ctx, page, "mouseReleased", x, y, "left", 2)
 	case "rightclick":
 		_ = mouse(ctx, page, "mouseMoved", x, y, "", 0)
 		_ = mouse(ctx, page, "mousePressed", x, y, "right", 1)
+		sleepCtx(ctx, dwell)
 		_ = mouse(ctx, page, "mouseReleased", x, y, "right", 1)
 	case "hover":
 		_ = mouse(ctx, page, "mouseMoved", x, y, "", 0)

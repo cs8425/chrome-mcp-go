@@ -490,13 +490,19 @@ func (c *Core) runStep(ctx context.Context, page *cdp.Client, st *interactStep, 
 		if b == "" || st.Do == "tap" {
 			b = "left"
 		}
+		dwell := pressDwell(st.Hold)
 		_ = mouse(ctx, page, "mouseMoved", x, y, "", 0)
 		if st.Double {
-			_ = mouse(ctx, page, "mousePressed", x, y, b, 1)
+			if err := mouse(ctx, page, "mousePressed", x, y, b, 1); err != nil {
+				return "", err
+			}
+			sleepCtx(ctx, dwell)
 			_ = mouse(ctx, page, "mouseReleased", x, y, b, 1)
+			sleepCtx(ctx, dwell)
 			if err := mouse(ctx, page, "mousePressed", x, y, b, 2); err != nil {
 				return "", err
 			}
+			sleepCtx(ctx, dwell)
 			if err := mouse(ctx, page, "mouseReleased", x, y, b, 2); err != nil {
 				return "", err
 			}
@@ -504,6 +510,7 @@ func (c *Core) runStep(ctx context.Context, page *cdp.Client, st *interactStep, 
 			if err := mouse(ctx, page, "mousePressed", x, y, b, 1); err != nil {
 				return "", err
 			}
+			sleepCtx(ctx, dwell)
 			if err := mouse(ctx, page, "mouseReleased", x, y, b, 1); err != nil {
 				return "", err
 			}
@@ -780,6 +787,20 @@ const (
 // keyDwell returns the keyDown->keyUp hold (ms): the explicit hold if given
 // (0 = instant), otherwise a normal-distributed human dwell, longer for Space
 // and Enter/Backspace/Tab than for letters.
+// normDwell samples a human-like hold time: mean mu, std dev sd, clamped to
+// [lo,hi]. Shared by keyDwell (keystroke dwell) and pressDwell (mouse-button
+// dwell) so both use one normal-distribution + clamp.
+func normDwell(mu, sd, lo, hi float64) float64 {
+	d := mu + rand.NormFloat64()*sd
+	if d < lo {
+		d = lo
+	}
+	if d > hi {
+		d = hi
+	}
+	return d
+}
+
 func keyDwell(st *interactStep, code string) float64 {
 	if st.Hold != nil {
 		if *st.Hold > 0 {
@@ -794,14 +815,28 @@ func keyDwell(st *interactStep, code string) float64 {
 	case "Enter", "NumpadEnter", "Backspace", "Tab":
 		mu, sd = keyDwellLargeMu, 18.0
 	}
-	d := mu + rand.NormFloat64()*sd
-	if d < keyDwellMin {
-		d = keyDwellMin
+	return normDwell(mu, sd, keyDwellMin, keyDwellMax)
+}
+
+// pressDwell is the mouse-down hold (ms) before mouse-up. A real click holds
+// ~50-120ms (mean ~65ms); normal-distributed per click. DOM click handlers fire
+// regardless, but rAF-polling canvas/games that sample pointer state per frame
+// miss an instant down+up. hold:0 = instant (old behaviour); hold>0 pins it.
+const (
+	pressDwellMu  = 65.0
+	pressDwellSd  = 15.0
+	pressDwellMin = 35.0
+	pressDwellMax = 140.0
+)
+
+func pressDwell(hold *float64) float64 {
+	if hold != nil {
+		if *hold > 0 {
+			return *hold
+		}
+		return 0
 	}
-	if d > keyDwellMax {
-		d = keyDwellMax
-	}
-	return d
+	return normDwell(pressDwellMu, pressDwellSd, pressDwellMin, pressDwellMax)
 }
 
 func (c *Core) interactWait(ctx context.Context, st *interactStep) (string, error) {
@@ -876,7 +911,7 @@ var interactStepProps = map[string]mcptransport.Schema{
 	"text":     {Type: mcptransport.TypeString, Description: "type: text to insert (any Unicode; uses Input.insertText)"},
 	"key":      {Type: mcptransport.TypeString, Description: "key: key name (Enter, Tab, Escape, ArrowUp, F1-F12, ...) or a single char"},
 	"mods":     {Type: mcptransport.TypeArray, Items: &mcptransport.Schema{Type: mcptransport.TypeString}, Description: "key modifiers: ctrl|shift|alt|meta"},
-	"hold":     {Type: mcptransport.TypeNumber, Description: "key: ms to keep the key held down before releasing (the key action only; keydown/keyup manage their own timing). Omit for a human-like ~90ms random dwell (needed by rAF-polling games/emulators); set 0 for instant down+up."},
+	"hold":     {Type: mcptransport.TypeNumber, Description: "hold duration (ms): for key = keystroke dwell before keyUp; for click = mouse-down time before release. Omit for a human-like ~90ms (key) / ~65ms (click); 0 = instant down+up. keydown/keyup manage their own timing."},
 	"dx":       {Type: mcptransport.TypeNumber, Description: "scroll: horizontal delta px"},
 	"dy":       {Type: mcptransport.TypeNumber, Description: "scroll: vertical delta px (positive=down)"},
 	"ms":       {Type: mcptransport.TypeNumber, Description: "wait: fixed milliseconds"},

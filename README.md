@@ -66,6 +66,10 @@ Each key press is held down before it is released for a **human-like dwell** dra
 
 For a chord that a page detects via **real** modifier events (or a game polling keyCodes), do `keydown control` → `key c` (carry `mods:["ctrl"]` so the `c` event also reports `ctrlKey`) → `keyup control` — the browser does **not** inherit modifier state between synthetic events, so set `mods` on each step that needs it. A plain `key` step is still the convenience down + dwell + up.
 
+### Pointer / click timing
+
+`pointer` (and `interact`'s `click` / `tap`) hold the mouse button down for a human-like **~65 ms** (normal, sd ~15) before releasing — same reasoning as keystrokes. DOM `onclick` fires regardless of timing, but **rAF-polling canvas / WebGL apps and games** that sample pointer-down state once per frame miss an instant `mousePressed`+`mouseReleased` issued in the same frame. Pass `hold` (ms) to override, or `hold: 0` for the old instant down+up. `dblclick` applies the dwell to each press; `hover` is a pure move. `drag` / `swipe` / `pinch` already hold on press and emit interpolated move events, so they are unaffected.
+
 ## Build
 
 ```sh
