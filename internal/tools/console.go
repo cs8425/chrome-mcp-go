@@ -92,8 +92,14 @@ func (c *Core) startConsoleCapture(ctx context.Context, page *cdp.Client, target
 	c.consoleSubs[targetID] = unsubs
 	c.mu.Unlock()
 
-	// Enable after subscribing so Log's replay of past entries is captured.
-	_ = page.RawCall(ctx, "Runtime.enable", nil, nil)
+	// Enable after subscribing so Log's replay of past entries is captured. When
+	// stealth is active for this tab we don't call Runtime.enable (the page-visible
+	// CDP tell): its console buffer holds only Log-domain entries (uncaught errors,
+	// network, warnings); full console.log needs stealth off (--stealth=false or
+	// tabs action=stealth stealth:false). applyStealth owns the per-tab enable.
+	if !c.stealthFor(targetID) {
+		_ = page.RawCall(ctx, "Runtime.enable", nil, nil)
+	}
 	_ = page.RawCall(ctx, "Log.enable", nil, nil)
 }
 
@@ -127,7 +133,7 @@ func (c *Core) appendConsole(targetID, line string) {
 
 var consoleTool = &mcptransport.Tool{
 	Name:        "console",
-	Description: "Read buffered console messages and uncaught exceptions for a tab (default the current tab; pass targetId to read another without switching). Every tab is captured continuously, so switching tabs never loses console output. Narrow with level (log|info|warning|error|debug) or grep (regex); clear empties the buffer.",
+	Description: "Read buffered console messages and uncaught exceptions for a tab (default the current tab; pass targetId to read another without switching). Every tab is captured continuously, so switching tabs never loses console output. Narrow with level (log|info|warning|error|debug) or grep (regex); clear empties the buffer. Under stealth (the default) the buffer holds only Log-domain entries (uncaught errors, network, warnings) — structured console.log text needs Runtime.enable (a page-visible CDP tell), so run the server with --stealth=false to capture full console.log (or turn stealth off for just that tab via tabs action=stealth with stealth:false).",
 	InputSchema: mcptransport.Schema{
 		Type: mcptransport.TypeObject,
 		Properties: map[string]mcptransport.Schema{

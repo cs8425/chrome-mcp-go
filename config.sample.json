@@ -6,6 +6,8 @@
   "cdp_call_timeout_seconds": 60,
   "request_timeout_seconds": 0,
   "activate_on_select": false,
+  "stealth": true,
+  "stealth_lock": false,
   "file_root": "/path/to/workspace",
   "browser_root": "/tmp/Downloads",
   "browser_vroot": "/downloads",

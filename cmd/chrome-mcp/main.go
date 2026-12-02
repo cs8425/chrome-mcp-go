@@ -25,11 +25,11 @@ func main() {
 	// Diagnostics: on POSIX, SIGUSR1 dumps every goroutine stack to stderr
 	// (see signals_unix.go); no-op on Windows (signals_windows.go).
 	startDiagnostics()
-	log.Printf("chrome-mcp starting: cdp=%s cdp_call_timeout=%ds request_timeout=%ds (0=off) activate_on_select=%v",
-		cfg.CDP, cfg.CDPCallTimeoutSec, cfg.RequestTimeoutSec, cfg.ActivateOnSelect)
+	log.Printf("chrome-mcp starting: cdp=%s cdp_call_timeout=%ds request_timeout=%ds (0=off) activate_on_select=%v stealth=%v stealth_lock=%v",
+		cfg.CDP, cfg.CDPCallTimeoutSec, cfg.RequestTimeoutSec, cfg.ActivateOnSelect, cfg.Stealth, cfg.StealthLock)
 
 	ctx := context.Background()
-	core, err := tools.NewCore(ctx, cfg.CDP)
+	core, err := tools.NewCore(ctx, cfg.CDP, tools.WithStealth(cfg.Stealth), tools.WithStealthLock(cfg.StealthLock))
 	if err != nil {
 		log.Fatalf("connect CDP at %s: %v", cfg.CDP, err)
 	}
@@ -42,6 +42,13 @@ func main() {
 		if err := core.SetFileRoot(cfg.FileRoot, cfg.BrowserRoot, cfg.BrowserVRoot); err != nil {
 			log.Fatalf("open file root %s: %v", cfg.FileRoot, err)
 		}
+	}
+
+	// In locked stealth mode the per-tab toggle is dead weight: strip it (and its
+	// stealth text) from the tool surface before registering, so the model never sees
+	// an action/argument it cannot use. Core already ignores overrides when locked.
+	if cfg.StealthLock {
+		tools.PruneStealthToggle()
 	}
 
 	reg := mcptransport.NewRegistry(cfg.ToolPrefix) // "" = no name prefix

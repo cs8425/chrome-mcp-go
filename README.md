@@ -95,6 +95,8 @@ The config file is located by `-config <path>`, else `$CDPMCP_CONFIG`, else
   "browser_root": "/tmp/Downloads",
   "browser_vroot": "/downloads",
   "tool_prefix": "",
+  "stealth": true,
+  "stealth_lock": false,
   "packs": { "core": true, "browse": true, "dev": true, "files": true, "perf": false }
 }
 ```
@@ -115,7 +117,51 @@ The config file is located by `-config <path>`, else `$CDPMCP_CONFIG`, else
 | `-cdp-call-timeout` | `cdp_call_timeout_seconds` | `CDPMCP_CDP_CALL_TIMEOUT` | 60 | per-CDP-call deadline seconds (0 = off) |
 | `-request-timeout` | `request_timeout_seconds` | `CDPMCP_REQUEST_TIMEOUT` | 0 (off) | whole-request deadline seconds; **off by default** so long tools (`evaluate`) can run — rely on `-cdp-call-timeout` + per-tool timeouts |
 | `-activate-on-select` | `activate_on_select` | `CDPMCP_ACTIVATE_ON_SELECT` | false | raise window to foreground on `tabs` select/new (startup/reconnect/auto-select never steal focus; `bringToFront` overrides per call) |
+| `-stealth` | `stealth` | `CDPMCP_STEALTH` | true | anti-CDP-detection: avoid `Runtime.enable` + inject a stealth init script (see [Anti-detection](#anti-detection-stealth)) |
+| `-stealth-lock` | `stealth_lock` | `CDPMCP_STEALTH_LOCK` | false | force `--stealth` for every tab and remove the per-tab stealth toggle (and its tool option/description) entirely |
 | — | `packs.*` | `CDPMCP_PACK_{CORE,BROWSE,DEV,FILES,PERF}` | see table | enable/disable a pack |
+
+## Anti-detection (stealth)
+
+A page can detect that it is being driven over CDP even when DevTools is closed:
+the strongest signal is calling `Runtime.enable`, which makes V8 start serializing
+console/error objects (a page can observe this through an `Error.prototype`
+getter). Other tells are `navigator.webdriver === true` and a `HeadlessChrome`
+user agent.
+
+**`stealth` is on by default.** In this mode the server:
+
+- never sends `Runtime.enable` (the page-visible tell) — it captures console via
+  the `Log` domain instead (`Log.enable` is not observable from the page);
+- injects a small init script that only *fixes an actual leak*: it overrides
+  `navigator.webdriver` **only when it is currently `true`** (a normal headed
+  Chrome is already `false`, so it is left untouched rather than creating a new
+  descriptor tell) and fills in `window.chrome` only when missing;
+- attaches only to `page` targets (never workers/service workers).
+
+The trade-off: structured `console.log(...)` text needs `Runtime.enable`, so
+under stealth the `console` tool shows **Log-domain entries only** (uncaught
+errors, network, warnings). Run with `-stealth=false` (or `CDPMCP_STEALTH=0`) to
+restore the plain behaviour — full `console.log` capture and no injection.
+
+**Per tab** (no server restart), via the `tabs` tool:
+
+```jsonc
+{ "action": "stealth", "stealth": false }                   // full console.log on the current tab
+{ "action": "stealth", "targetId": "id", "stealth": true }   // force stealth on one tab
+{ "action": "stealth", "targetId": "id" }                    // report its state
+{ "action": "stealth", "targetId": "id", "reset": true }     // inherit the server default again
+```
+
+A per-tab override wins over `-stealth`; new tabs follow the server default. Turning stealth off re-enables `Runtime` on that tab immediately (console fidelity returns); the `navigator.webdriver` / `window.chrome` init patch only takes effect on the next navigation, and turning stealth back on drops it from future documents.
+
+**Forcing one mode (`-stealth-lock`).** With `--stealth-lock` (or `stealth_lock: true`) the `-stealth` value is law for every tab, per-tab overrides are rejected, and the whole per-tab control is **removed from the tool surface** — the `tabs` tool no longer advertises the `stealth` action or its `stealth`/`reset` arguments, and the stealth wording is stripped from the `tabs` and `console` descriptions. So a locked deployment never shows the model a toggle it cannot use (`--stealth-lock --stealth=true` = always stealth, `--stealth-lock --stealth=false` = always plain).
+
+The robust fix for `navigator.webdriver` is a launch flag, not CDP: start Chrome
+with `--disable-blink-features=AutomationControlled`. The injected script is only
+a backstop. We deliberately do not attempt user-agent rewriting, canvas/WebGL /
+audio/WebRTC/TLS fingerprint work, or running in an isolated world — see
+`internal/tools/stealth.go`.
 
 ## File sandbox and path model
 

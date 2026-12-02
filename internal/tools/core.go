@@ -36,6 +36,17 @@ type Core struct {
 	unsub            func()
 	attached         map[string]string // targetId->sessionId for per-target ops (viewport) without stealing current
 
+	// Stealth is anti-CDP-detection (skip Runtime.enable + inject the stealth init
+	// script). stealth is the server-wide default; stealthOvr overrides it per tab;
+	// stealthState records the last applied effective state (idempotent reconcile) and
+	// stealthScript the injected init-script identifier so it can be removed. Cleared
+	// (except the override intent) on reconnect.
+	stealth       bool
+	stealthLock   bool
+	stealthOvr    map[string]bool
+	stealthState  map[string]bool
+	stealthScript map[string]string
+
 	consoles    map[string][]string // targetID -> buffered console/exception/log lines
 	consolesMu  sync.Mutex
 	consoleSubs map[string][]func() // targetID -> console capture subs (alive for the tab's lifetime)
@@ -63,12 +74,15 @@ type dialogState struct {
 
 // NewCore dials the browser's DevTools endpoint and selects the first page
 // target as the current tab.
-func NewCore(ctx context.Context, hostPort string) (*Core, error) {
+func NewCore(ctx context.Context, hostPort string, opts ...Option) (*Core, error) {
 	conn, err := cdp.DialBrowser(ctx, hostPort)
 	if err != nil {
 		return nil, err
 	}
-	c := &Core{hostPort: hostPort, attached: map[string]string{}, consoles: map[string][]string{}, networks: map[string][]*netRec{}, consoleSubs: map[string][]func(){}, networkSubs: map[string][]func(){}, maxBytes: defaultMaxBytes}
+	c := &Core{hostPort: hostPort, attached: map[string]string{}, consoles: map[string][]string{}, networks: map[string][]*netRec{}, consoleSubs: map[string][]func(){}, networkSubs: map[string][]func(){}, stealth: true, stealthOvr: map[string]bool{}, stealthState: map[string]bool{}, stealthScript: map[string]string{}, maxBytes: defaultMaxBytes}
+	for _, o := range opts {
+		o(c)
+	}
 	c.conn.Store(conn)
 	c.browser.Store(conn.Client(""))
 	// Adopt the first page target, if any (never raise the window on startup).
@@ -207,6 +221,8 @@ func (c *Core) resetCapture() {
 	c.mu.Lock()
 	c.consoleSubs = map[string][]func(){}
 	c.networkSubs = map[string][]func(){}
+	c.stealthState = map[string]bool{}
+	c.stealthScript = map[string]string{}
 	c.targetUnsub = nil
 	c.mu.Unlock()
 }
@@ -296,6 +312,7 @@ func (c *Core) captureTarget(ctx context.Context, targetID string) {
 	}
 	c.startConsoleCapture(ctx, sess, targetID)
 	c.startNetworkCapture(ctx, sess, targetID)
+	c.applyStealth(ctx, sess, targetID)
 }
 
 // page returns a client bound to the current tab's session.
@@ -368,6 +385,7 @@ func (c *Core) selectTarget(ctx context.Context, targetID string, activate bool)
 	// keeps being captured even after it stops being the current tab.
 	c.startConsoleCapture(ctx, sess, targetID)
 	c.startNetworkCapture(ctx, sess, targetID)
+	c.applyStealth(ctx, sess, targetID)
 	return nil
 }
 
@@ -453,14 +471,14 @@ func must(err error) {
 
 var tabsTool = &mcptransport.Tool{
 	Name:        "tabs",
-	Description: "Manage browser tabs: list, new, close, select, nav. select/new attach to a tab in the background and do NOT raise it (no OS focus steal); pass bringToFront=true ONLY when the user explicitly wants a tab brought forward — in a HEADED browser that raises the Chrome window and steals the user's focus, so avoid it otherwise.",
+	Description: "Manage browser tabs: list, new, close, select, nav. select/new attach to a tab in the background and do NOT raise it (no OS focus steal); pass bringToFront=true ONLY when the user explicitly wants a tab brought forward — in a HEADED browser that raises the Chrome window and steals the user's focus, so avoid it otherwise. Use action=stealth to report or toggle anti-detection (Runtime state + init script) for one tab without restarting the server.",
 	InputSchema: mcptransport.Schema{
 		Type: mcptransport.TypeObject,
 		Properties: map[string]mcptransport.Schema{
 			"action": {
 				Type:        mcptransport.TypeString,
-				Description: "list | new | close | select | nav | viewport",
-				Enum:        []string{"list", "new", "close", "select", "nav", "viewport"},
+				Description: "list | new | close | select | nav | viewport | stealth",
+				Enum:        []string{"list", "new", "close", "select", "nav", "viewport", "stealth"},
 			},
 			"url":               {Type: mcptransport.TypeString, Description: "new: URL to open (default about:blank); nav: URL to navigate the current tab"},
 			"targetId":          {Type: mcptransport.TypeString, Description: "close/select/viewport: target id"},
@@ -468,6 +486,8 @@ var tabsTool = &mcptransport.Tool{
 			"height":            {Type: mcptransport.TypeInteger, Description: "viewport: layout height in CSS px"},
 			"deviceScaleFactor": {Type: mcptransport.TypeNumber, Description: "viewport: device pixel ratio (default 1)"},
 			"mobile":            {Type: mcptransport.TypeBoolean, Description: "viewport: emulate mobile"},
+			"stealth":           {Type: mcptransport.TypeBoolean, Description: "stealth action: true=force anti-detection ON for this tab, false=OFF (full console.log); omit to report current state. Overrides the server -stealth default for this tab only"},
+			"reset":             {Type: mcptransport.TypeBoolean, Description: "stealth action: drop this tab's override so it inherits the server default again"},
 			"bringToFront":      {Type: mcptransport.TypeBoolean, Description: "new/select: also raise the window to the foreground (default false). In a HEADED browser this raises the Chrome window and steals the user's OS focus — set true ONLY when the user explicitly asks to bring the tab to front."},
 		},
 		Required: []string{"action"},
@@ -484,6 +504,8 @@ func (c *Core) tabs(ctx context.Context, call *mcptransport.Call) (*mcptransport
 		DeviceScaleFactor float64 `json:"deviceScaleFactor"`
 		Mobile            bool    `json:"mobile"`
 		BringToFront      bool    `json:"bringToFront"`
+		Stealth           *bool   `json:"stealth"`
+		Reset             bool    `json:"reset"`
 	}
 	if err := json.Unmarshal(call.Arguments, &a); err != nil {
 		return mcptransport.ResultError("bad arguments: " + err.Error()), nil
@@ -609,6 +631,51 @@ func (c *Core) tabs(ctx context.Context, call *mcptransport.Call) (*mcptransport
 			return mcptransport.ResultError(err.Error()), nil
 		}
 		return mcptransport.ResultText(fmt.Sprintf("viewport of %s set to %dx%d", a.TargetID, a.Width, a.Height)), nil
+	case "stealth":
+		// Per-tab anti-detection. targetId defaults to the current tab. stealth
+		// true/false overrides the server-wide default for THIS tab only; omitting it
+		// reports state; reset:true drops the override so it inherits again.
+		if c.stealthLock {
+			return mcptransport.ResultError("stealth is locked server-wide (forced mode); per-tab toggling is disabled"), nil
+		}
+		target := a.TargetID
+		if target == "" {
+			c.mu.Lock()
+			target = c.targetID
+			c.mu.Unlock()
+		}
+		if target == "" {
+			return mcptransport.ResultError("stealth: no current tab; pass targetId"), nil
+		}
+		sess, err := c.ensureAttached(ctx, target)
+		if err != nil {
+			return mcptransport.ResultError(err.Error()), nil
+		}
+		c.mu.Lock()
+		if c.stealthOvr == nil {
+			c.stealthOvr = map[string]bool{}
+		}
+		switch {
+		case a.Reset:
+			delete(c.stealthOvr, target)
+		case a.Stealth != nil:
+			c.stealthOvr[target] = *a.Stealth
+		}
+		c.mu.Unlock()
+		// (Re)capture and reconcile so it applies now, even on a tab already being
+		// captured (captureTarget would early-return in that case).
+		c.startConsoleCapture(ctx, sess, target)
+		c.applyStealth(ctx, sess, target)
+		eff := c.stealthFor(target)
+		c.mu.Lock()
+		_, overridden := c.stealthOvr[target]
+		c.mu.Unlock()
+		return jsonResult(map[string]any{
+			"targetId":   target,
+			"stealth":    eff,
+			"overridden": overridden,
+			"note":       "Runtime (console fidelity) changed immediately; reload this tab to apply the webdriver/chrome init patch",
+		})
 	default:
 		return mcptransport.ResultError("unknown action: " + a.Action), nil
 	}

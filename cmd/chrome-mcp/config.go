@@ -45,6 +45,12 @@ type settings struct {
 	// foreground (Target.activateTarget). Default false: never steal OS focus.
 	ActivateOnSelect bool
 	Packs            Packs
+
+	// Stealth enables anti-CDP-detection by default (skip Runtime.enable + inject
+	// the stealth init script). Disable with --stealth=false / CDPMCP_STEALTH=0.
+	// StealthLock forces that value for every tab and hides the per-tab toggle.
+	Stealth     bool
+	StealthLock bool
 }
 
 func defaultSettings() settings {
@@ -55,6 +61,7 @@ func defaultSettings() settings {
 		RequestTimeoutSec: 0, // whole-request cap off by default; per-call cap + tool self-bounds govern
 		BrowserVRoot:      "/",
 		Packs:             Packs{Core: true, Browse: true, Dev: true, Files: true},
+		Stealth:           true,
 	}
 }
 
@@ -72,6 +79,8 @@ type fileConfig struct {
 	CDPCallTimeoutSec *int       `json:"cdp_call_timeout_seconds"`
 	RequestTimeoutSec *int       `json:"request_timeout_seconds"`
 	ActivateOnSelect  *bool      `json:"activate_on_select"`
+	Stealth           *bool      `json:"stealth"`
+	StealthLock       *bool      `json:"stealth_lock"`
 	Packs             *packsFile `json:"packs"`
 }
 
@@ -116,6 +125,12 @@ func (s *settings) applyFileConfig(fc *fileConfig) {
 	}
 	if fc.ActivateOnSelect != nil {
 		s.ActivateOnSelect = *fc.ActivateOnSelect
+	}
+	if fc.Stealth != nil {
+		s.Stealth = *fc.Stealth
+	}
+	if fc.StealthLock != nil {
+		s.StealthLock = *fc.StealthLock
 	}
 	if p := fc.Packs; p != nil {
 		if p.Core != nil {
@@ -165,6 +180,12 @@ func (s *settings) applyEnv(getenv func(string) string) {
 	if v := getenv("CDPMCP_ACTIVATE_ON_SELECT"); v != "" {
 		s.ActivateOnSelect = parseBool(v)
 	}
+	if v := getenv("CDPMCP_STEALTH"); v != "" {
+		s.Stealth = parseBool(v)
+	}
+	if v := getenv("CDPMCP_STEALTH_LOCK"); v != "" {
+		s.StealthLock = parseBool(v)
+	}
 	if v := getenv("CDPMCP_PACK_CORE"); v != "" {
 		s.Packs.Core = parseBool(v)
 	}
@@ -195,6 +216,8 @@ func loadConfig() settings {
 	cdpCallTimeout := flag.Int("cdp-call-timeout", 60, "per-CDP-call deadline in seconds (0 = no per-call deadline)")
 	requestTimeout := flag.Int("request-timeout", 0, "per-MCP-request deadline in seconds (0 = off, the default: long tools like evaluate need room; rely on --cdp-call-timeout + per-tool timeouts)")
 	activateOnSelect := flag.Bool("activate-on-select", false, "raise the window to the foreground on tabs select/new (default false: never steal OS focus)")
+	stealth := flag.Bool("stealth", true, "anti-CDP-detection: avoid Runtime.enable and inject a stealth init script (default true); --stealth=false restores plain full console capture with no injection")
+	stealthLock := flag.Bool("stealth-lock", false, "force the --stealth value for every tab and remove the per-tab stealth toggle (and its tool options/description) entirely")
 	flag.Parse()
 
 	// Only flags the user actually set override lower layers.
@@ -255,6 +278,12 @@ func loadConfig() settings {
 	}
 	if set["activate-on-select"] {
 		cfg.ActivateOnSelect = *activateOnSelect
+	}
+	if set["stealth"] {
+		cfg.Stealth = *stealth
+	}
+	if set["stealth-lock"] {
+		cfg.StealthLock = *stealthLock
 	}
 
 	// A relative --browser-root is meaningless to Chrome: it resolves the path
