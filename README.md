@@ -47,6 +47,8 @@ Grouped into packs that can be enabled/disabled independently (see
 
 > If `type` (which uses `Input.insertText`) fires no `keydown` on your target, use `key` — it goes through the real key pipeline. A future flag may override the per-character `code` from `navigator.keyboard.getLayoutMap()` for non-US keyboards; the embedded table is the offline / non-secure-context fallback and is always used for `keyCode`.
 
+Each key press is held down before it is released for a **human-like dwell** drawn from a normal distribution centered on **~90 ms (sd ~15 ms)** — clustered around the mean, not spread flat. Physically larger keys are held longer: **Space ~125 ms, Enter/Backspace/Tab ~110 ms**, letters/symbols ~90 ms. This matters because rAF-polling apps — games / emulators such as **EmulatorJS**, which sample button state once per animation frame — never observe an instant `keyDown`+`keyUp` issued back-to-back in the same frame. Pass `hold` (ms) to pin the hold duration for a step (e.g. a charged/directional input), or `hold: 0` for the old instant down+up.
+
 ## Build
 
 ```sh

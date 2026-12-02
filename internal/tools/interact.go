@@ -47,6 +47,7 @@ type interactStep struct {
 	Text     string   `json:"text"`
 	Key      string   `json:"key"`
 	Mods     []string `json:"mods"`
+	Hold     *float64 `json:"hold"` // key: ms to hold down before keyUp; nil = human-like random
 	DX       float64  `json:"dx"`
 	DY       float64  `json:"dy"`
 	MS       float64  `json:"ms"`
@@ -650,9 +651,11 @@ func (c *Core) doKeyStep(ctx context.Context, page *cdp.Client, st *interactStep
 	}
 	mods := modsMask(st.Mods)
 	if spec, ok := keymap[normKeyName(name)]; ok {
+		dwell := keyDwell(st, spec.code)
 		if err := dispatchKey(ctx, page, "keyDown", spec.key, spec.code, spec.vk, "", mods); err != nil {
 			return "", err
 		}
+		sleepCtx(ctx, dwell)
 		if err := dispatchKey(ctx, page, "keyUp", spec.key, spec.code, spec.vk, "", mods); err != nil {
 			return "", err
 		}
@@ -666,24 +669,71 @@ func (c *Core) doKeyStep(ctx context.Context, page *cdp.Client, st *interactStep
 			if u.shift {
 				m |= 8 // shift
 			}
+			dwell := keyDwell(st, u.code)
 			if err := dispatchKey(ctx, page, "keyDown", u.key, u.code, u.keyCode, ch, m); err != nil {
 				return "", err
 			}
+			sleepCtx(ctx, dwell)
 			if err := dispatchKey(ctx, page, "keyUp", u.key, u.code, u.keyCode, "", m); err != nil {
 				return "", err
 			}
 			return "char " + ch, nil
 		}
 		// Not on the US layout (non-Latin / composed glyphs): best-effort text.
+		dwell := keyDwell(st, "")
 		if err := dispatchKey(ctx, page, "keyDown", ch, "", 0, ch, mods); err != nil {
 			return "", err
 		}
+		sleepCtx(ctx, dwell)
 		if err := dispatchKey(ctx, page, "keyUp", ch, "", 0, ch, mods); err != nil {
 			return "", err
 		}
 		return "char " + ch, nil
 	}
 	return "", fmt.Errorf("unknown key %q; use do:%q for text", st.Key, "type")
+}
+
+// Human single-keypress dwell (keyDown->keyUp) clusters around ~90 ms (mean
+// ~90 ms, sd ~15 ms per keystroke-dynamics data) rather than spreading flat.
+// Physically large keys are held noticeably longer - Space the most, then
+// Enter/Backspace/Tab. Polling apps (games/emulators sampling button state per
+// rAF frame) only observe a press held across a frame, so 0 ms is dropped. We
+// draw a normal sample per key; pass hold to pin it (hold:0 = instant down+up).
+const (
+	keyDwellBaseMu  = 92.0
+	keyDwellBaseSd  = 15.0
+	keyDwellLargeMu = 110.0
+	keyDwellSpaceMu = 125.0
+	keyDwellSpaceSd = 20.0
+	keyDwellMin     = 40.0
+	keyDwellMax     = 220.0
+)
+
+// keyDwell returns the keyDown->keyUp hold (ms): the explicit hold if given
+// (0 = instant), otherwise a normal-distributed human dwell, longer for Space
+// and Enter/Backspace/Tab than for letters.
+func keyDwell(st *interactStep, code string) float64 {
+	if st.Hold != nil {
+		if *st.Hold > 0 {
+			return *st.Hold
+		}
+		return 0
+	}
+	mu, sd := keyDwellBaseMu, keyDwellBaseSd
+	switch code {
+	case "Space":
+		mu, sd = keyDwellSpaceMu, keyDwellSpaceSd
+	case "Enter", "NumpadEnter", "Backspace", "Tab":
+		mu, sd = keyDwellLargeMu, 18.0
+	}
+	d := mu + rand.NormFloat64()*sd
+	if d < keyDwellMin {
+		d = keyDwellMin
+	}
+	if d > keyDwellMax {
+		d = keyDwellMax
+	}
+	return d
 }
 
 func (c *Core) interactWait(ctx context.Context, st *interactStep) (string, error) {
@@ -758,6 +808,7 @@ var interactStepProps = map[string]mcptransport.Schema{
 	"text":     {Type: mcptransport.TypeString, Description: "type: text to insert (any Unicode; uses Input.insertText)"},
 	"key":      {Type: mcptransport.TypeString, Description: "key: key name (Enter, Tab, Escape, ArrowUp, F1-F12, ...) or a single char"},
 	"mods":     {Type: mcptransport.TypeArray, Items: &mcptransport.Schema{Type: mcptransport.TypeString}, Description: "key modifiers: ctrl|shift|alt|meta"},
+	"hold":     {Type: mcptransport.TypeNumber, Description: "key: ms to keep the key held down before releasing. Omit for a human-like random ~55-140ms dwell (needed by rAF-polling games/emulators); set 0 for instant down+up."},
 	"dx":       {Type: mcptransport.TypeNumber, Description: "scroll: horizontal delta px"},
 	"dy":       {Type: mcptransport.TypeNumber, Description: "scroll: vertical delta px (positive=down)"},
 	"ms":       {Type: mcptransport.TypeNumber, Description: "wait: fixed milliseconds"},
