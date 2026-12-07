@@ -32,7 +32,8 @@ const maxNetRecords = 300
 // records under targetID. Per-target and persistent like console capture: a tab
 // keeps being captured even when not current; re-selecting is a no-op.
 func (c *Core) startNetworkCapture(ctx context.Context, page *cdp.Client, targetID string) {
-	if !c.claimNetwork(targetID) {
+	ts := c.target(targetID)
+	if !c.claimNetwork(ts) {
 		return
 	}
 	var unsubs []func()
@@ -49,13 +50,7 @@ func (c *Core) startNetworkCapture(ctx context.Context, page *cdp.Client, target
 		if json.Unmarshal(params, &e) != nil {
 			return
 		}
-		c.networksMu.Lock()
-		c.networks[targetID] = append(c.networks[targetID],
-			&netRec{ID: e.RequestID, Method: e.Request.Method, URL: e.Request.URL, Type: e.Type})
-		if n := len(c.networks[targetID]); n > maxNetRecords {
-			c.networks[targetID] = c.networks[targetID][n-maxNetRecords:]
-		}
-		c.networksMu.Unlock()
+		ts.appendNet(&netRec{ID: e.RequestID, Method: e.Request.Method, URL: e.Request.URL, Type: e.Type})
 	}))
 
 	unsubs = append(unsubs, page.Subscribe("Network.responseReceived", func(params json.RawMessage) {
@@ -69,12 +64,12 @@ func (c *Core) startNetworkCapture(ctx context.Context, page *cdp.Client, target
 		if json.Unmarshal(params, &e) != nil {
 			return
 		}
-		c.networksMu.Lock()
-		if r := c.findNet(targetID, e.RequestID); r != nil {
+		ts.ntMu.Lock()
+		if r := ts.findNet(e.RequestID); r != nil {
 			r.Status = e.Response.Status
 			r.MIME = e.Response.MimeType
 		}
-		c.networksMu.Unlock()
+		ts.ntMu.Unlock()
 	}))
 
 	unsubs = append(unsubs, page.Subscribe("Network.loadingFailed", func(params json.RawMessage) {
@@ -86,46 +81,31 @@ func (c *Core) startNetworkCapture(ctx context.Context, page *cdp.Client, target
 		if json.Unmarshal(params, &e) != nil {
 			return
 		}
-		c.networksMu.Lock()
-		if r := c.findNet(targetID, e.RequestID); r != nil {
+		ts.ntMu.Lock()
+		if r := ts.findNet(e.RequestID); r != nil {
 			r.Failed = true
 			r.ErrText = e.ErrorText
 			r.Canceled = e.Canceled
 		}
-		c.networksMu.Unlock()
+		ts.ntMu.Unlock()
 	}))
 
 	c.mu.Lock()
-	c.networkSubs[targetID] = unsubs
+	ts.networkSubs = unsubs
 	c.mu.Unlock()
 
 	_ = page.RawCall(ctx, "Network.enable", nil, nil)
 }
 
-// claimNetwork reserves targetID for network capture (see claimConsole).
-func (c *Core) claimNetwork(targetID string) bool {
+// claimNetwork reserves ts for network capture (see claimConsole).
+func (c *Core) claimNetwork(ts *targetState) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.networkSubs == nil {
-		c.networkSubs = map[string][]func(){}
-	}
-	if _, ok := c.networkSubs[targetID]; ok {
+	if ts.capNetwork {
 		return false
 	}
-	c.networkSubs[targetID] = []func(){} // reserved; replaced with real subs below
+	ts.capNetwork = true // reserved; the real subs are stored once subscribed
 	return true
-}
-
-// findNet returns the record with the given request id (most recent match).
-// The caller must hold networksMu.
-func (c *Core) findNet(targetID, id string) *netRec {
-	recs := c.networks[targetID]
-	for i := len(recs) - 1; i >= 0; i-- {
-		if recs[i].ID == id {
-			return recs[i]
-		}
-	}
-	return nil
 }
 
 func matchStatus(r *netRec, want string) bool {
@@ -188,16 +168,18 @@ func (c *Core) network(ctx context.Context, call *mcptransport.Call) (*mcptransp
 		c.captureTarget(ctx, target)
 	}
 
+	ts, ok := c.lookup(target)
 	if a.Action == "clear" {
-		c.networksMu.Lock()
-		delete(c.networks, target)
-		c.networksMu.Unlock()
+		if ok {
+			ts.clearNet()
+		}
 		return mcptransport.ResultText("network cleared"), nil
 	}
 
-	c.networksMu.Lock()
-	recs := append([]*netRec{}, c.networks[target]...)
-	c.networksMu.Unlock()
+	var recs []*netRec
+	if ok {
+		recs = ts.copyNet()
+	}
 
 	var out []*netRec
 	for _, r := range recs {

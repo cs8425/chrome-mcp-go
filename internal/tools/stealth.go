@@ -70,8 +70,8 @@ func (c *Core) stealthFor(targetID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.stealthLock {
-		if on, ok := c.stealthOvr[targetID]; ok {
-			return on
+		if ts := c.targets[targetID]; ts != nil && ts.hasOvr {
+			return ts.stealthOvr
 		}
 	}
 	return c.stealth
@@ -88,19 +88,15 @@ func (c *Core) stealthFor(targetID string) bool {
 // the Runtime toggle (console fidelity) is immediate.
 func (c *Core) applyStealth(ctx context.Context, sess *cdp.Client, targetID string) {
 	want := c.stealthFor(targetID)
+	ts := c.target(targetID)
 	c.mu.Lock()
-	if c.stealthState == nil {
-		c.stealthState = map[string]bool{}
-	}
-	if prev, seen := c.stealthState[targetID]; seen && prev == want {
+	if ts.hasApplied && ts.stealthOn == want {
 		c.mu.Unlock()
 		return
 	}
-	c.stealthState[targetID] = want
-	if c.stealthScript == nil {
-		c.stealthScript = map[string]string{}
-	}
-	scriptID := c.stealthScript[targetID]
+	ts.stealthOn = want
+	ts.hasApplied = true
+	scriptID := ts.scriptID
 	c.mu.Unlock()
 
 	if want {
@@ -113,7 +109,7 @@ func (c *Core) applyStealth(ctx context.Context, sess *cdp.Client, targetID stri
 			}
 			if sess.RawCall(ctx, "Page.addScriptToEvaluateOnNewDocument", map[string]string{"source": stealthInitJS}, &res) == nil && res.Identifier != "" {
 				c.mu.Lock()
-				c.stealthScript[targetID] = res.Identifier
+				ts.scriptID = res.Identifier
 				c.mu.Unlock()
 			}
 		}
@@ -124,7 +120,7 @@ func (c *Core) applyStealth(ctx context.Context, sess *cdp.Client, targetID stri
 	if scriptID != "" {
 		_ = sess.RawCall(ctx, "Page.removeScriptToEvaluateOnNewDocument", map[string]string{"identifier": scriptID}, nil)
 		c.mu.Lock()
-		delete(c.stealthScript, targetID)
+		ts.scriptID = ""
 		c.mu.Unlock()
 	}
 }

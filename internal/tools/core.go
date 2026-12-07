@@ -34,26 +34,18 @@ type Core struct {
 	sessionID        string       // current attached session
 	dlg              *dialogState
 	unsub            func()
-	attached         map[string]string // targetId->sessionId for per-target ops (viewport) without stealing current
+
+	// targets holds ALL per-tab state (attached session, console/network capture
+	// buffers + subscriptions, stealth) keyed by targetID; the map structure is
+	// guarded by mu. Adding a per-tab feature means adding a field to targetState —
+	// the single Core.forget frees it all, so cleanup is never forgotten.
+	targets map[string]*targetState
 
 	// Stealth is anti-CDP-detection (skip Runtime.enable + inject the stealth init
-	// script). stealth is the server-wide default; stealthOvr overrides it per tab;
-	// stealthState records the last applied effective state (idempotent reconcile) and
-	// stealthScript the injected init-script identifier so it can be removed. Cleared
-	// (except the override intent) on reconnect.
-	stealth       bool
-	stealthLock   bool
-	stealthOvr    map[string]bool
-	stealthState  map[string]bool
-	stealthScript map[string]string
-
-	consoles    map[string][]string // targetID -> buffered console/exception/log lines
-	consolesMu  sync.Mutex
-	consoleSubs map[string][]func() // targetID -> console capture subs (alive for the tab's lifetime)
-
-	networks    map[string][]*netRec // targetID -> captured request records (append order)
-	networksMu  sync.Mutex
-	networkSubs map[string][]func() // targetID -> network capture subs (alive for the tab's lifetime)
+	// script). stealth is the server-wide default; a tab's override, applied state and
+	// injected-script id live in its targetState (see targets / target.go).
+	stealth     bool
+	stealthLock bool
 
 	targetUnsub func() // browser-level Target.targetCreated watcher (capture new tabs from birth)
 
@@ -79,7 +71,7 @@ func NewCore(ctx context.Context, hostPort string, opts ...Option) (*Core, error
 	if err != nil {
 		return nil, err
 	}
-	c := &Core{hostPort: hostPort, attached: map[string]string{}, consoles: map[string][]string{}, networks: map[string][]*netRec{}, consoleSubs: map[string][]func(){}, networkSubs: map[string][]func(){}, stealth: true, stealthOvr: map[string]bool{}, stealthState: map[string]bool{}, stealthScript: map[string]string{}, maxBytes: defaultMaxBytes}
+	c := &Core{hostPort: hostPort, targets: map[string]*targetState{}, stealth: true, maxBytes: defaultMaxBytes}
 	for _, o := range opts {
 		o(c)
 	}
@@ -189,7 +181,6 @@ func (c *Core) reconnect(ctx context.Context) error {
 	c.targetID = ""
 	c.sessionID = ""
 	c.dlg = nil
-	c.attached = map[string]string{}
 	c.mu.Unlock()
 
 	c.resetCapture()
@@ -204,53 +195,30 @@ func (c *Core) reconnect(ctx context.Context) error {
 	return nil
 }
 
-// resetCapture clears buffered console/network/download state after a reconnect.
-// Old subscriptions live on the now-dead connection and stop firing on their
-// own; buffers are wiped so capture starts fresh.
+// resetCapture clears per-tab state after a reconnect. Old sessions/subscriptions
+// live on the now-dead connection and stop firing on their own, so every
+// targetState is dropped (its buffers/session/applied-stealth go with it) and
+// capture starts fresh on the new connection. The one thing that survives is the
+// per-tab stealth OVERRIDE intent: the same tabs (same ids) are re-adopted, so we
+// carry just that field forward into fresh, otherwise-empty states.
 func (c *Core) resetCapture() {
-	c.consolesMu.Lock()
-	c.consoles = map[string][]string{}
-	c.consolesMu.Unlock()
-	c.networksMu.Lock()
-	c.networks = map[string][]*netRec{}
-	c.networksMu.Unlock()
 	c.downloadsMu.Lock()
 	c.downloads = nil
 	c.downloadUnsub = nil
 	c.downloadsMu.Unlock()
 	c.mu.Lock()
-	c.consoleSubs = map[string][]func(){}
-	c.networkSubs = map[string][]func(){}
-	c.stealthState = map[string]bool{}
-	c.stealthScript = map[string]string{}
+	preserved := make(map[string]bool, len(c.targets))
+	for id, ts := range c.targets {
+		if ts.hasOvr {
+			preserved[id] = ts.stealthOvr
+		}
+	}
+	c.targets = make(map[string]*targetState, len(preserved))
+	for id, on := range preserved {
+		c.targets[id] = &targetState{hasOvr: true, stealthOvr: on}
+	}
 	c.targetUnsub = nil
 	c.mu.Unlock()
-}
-
-// forgetBuffers frees a closed target's capture: buffered console lines, network
-// records, and its per-target subscriptions (the cached session is dropped by
-// the caller). Must NOT be called while holding c.mu — it takes c.mu for the
-// subscription maps.
-func (c *Core) forgetBuffers(targetID string) {
-	c.consolesMu.Lock()
-	delete(c.consoles, targetID)
-	c.consolesMu.Unlock()
-	c.networksMu.Lock()
-	delete(c.networks, targetID)
-	c.networksMu.Unlock()
-
-	c.mu.Lock()
-	cu := c.consoleSubs[targetID]
-	nu := c.networkSubs[targetID]
-	delete(c.consoleSubs, targetID)
-	delete(c.networkSubs, targetID)
-	c.mu.Unlock()
-	for _, u := range cu {
-		u()
-	}
-	for _, u := range nu {
-		u()
-	}
 }
 
 func (c *Core) firstPage(ctx context.Context) (*targetInfo, bool) {
@@ -300,10 +268,7 @@ func (c *Core) startTargetWatch(ctx context.Context) {
 // target is being captured. Used to prime every visible tab on `tabs list` and
 // to pick up freshly created page targets.
 func (c *Core) captureTarget(ctx context.Context, targetID string) {
-	c.mu.Lock()
-	_, active := c.consoleSubs[targetID]
-	c.mu.Unlock()
-	if active {
+	if c.capturing(targetID) {
 		return
 	}
 	sess, err := c.ensureAttached(ctx, targetID)
@@ -399,11 +364,12 @@ func (c *Core) ensureAttached(ctx context.Context, targetID string) (*cdp.Client
 		c.mu.Unlock()
 		return c.conn.Load().Client(s), nil
 	}
-	if sid, ok := c.attached[targetID]; ok {
-		c.mu.Unlock()
+	ts := c.targetLocked(targetID)
+	sid := ts.session
+	c.mu.Unlock()
+	if sid != "" {
 		return c.conn.Load().Client(sid), nil
 	}
-	c.mu.Unlock()
 
 	var res struct {
 		SessionID string `json:"sessionId"`
@@ -413,7 +379,7 @@ func (c *Core) ensureAttached(ctx context.Context, targetID string) (*cdp.Client
 		return nil, err
 	}
 	c.mu.Lock()
-	c.attached[targetID] = res.SessionID
+	ts.session = res.SessionID
 	c.mu.Unlock()
 	return c.conn.Load().Client(res.SessionID), nil
 }
@@ -562,14 +528,12 @@ func (c *Core) tabs(ctx context.Context, call *mcptransport.Call) (*mcptransport
 		if err := c.browser.Load().RawCall(ctx, "Target.closeTarget", map[string]string{"targetId": a.TargetID}, nil); err != nil {
 			return mcptransport.ResultError(err.Error()), nil
 		}
-		// Free buffered capture for the closed tab (console lines + network
-		// records) so closing tabs does not leak per-target entries.
-		c.forgetBuffers(a.TargetID)
-		// Drop the closed target's cached session. If it was the current tab,
-		// adopt another live page so current-bound ops (nav/dialog/window/
-		// viewport) do not point at a dead target.
+		// Drop ALL per-tab state for the closed tab (cached session, capture
+		// buffers + subscriptions, stealth) in one step — see Core.forget. If it
+		// was the current tab, adopt another live page so current-bound ops
+		// (nav/dialog/window/viewport) do not point at a dead target.
+		c.forget(a.TargetID)
 		c.mu.Lock()
-		delete(c.attached, a.TargetID)
 		wasCurrent := a.TargetID == c.targetID
 		if wasCurrent {
 			c.targetID = ""
@@ -656,24 +620,22 @@ func (c *Core) tabs(ctx context.Context, call *mcptransport.Call) (*mcptransport
 			return mcptransport.ResultError(err.Error()), nil
 		}
 		c.mu.Lock()
-		if c.stealthOvr == nil {
-			c.stealthOvr = map[string]bool{}
-		}
+		ts := c.targetLocked(target)
 		switch {
 		case a.Reset:
-			delete(c.stealthOvr, target)
+			ts.hasOvr = false
+			ts.stealthOvr = false
 		case a.Stealth != nil:
-			c.stealthOvr[target] = *a.Stealth
+			ts.hasOvr = true
+			ts.stealthOvr = *a.Stealth
 		}
+		overridden := ts.hasOvr
 		c.mu.Unlock()
 		// (Re)capture and reconcile so it applies now, even on a tab already being
 		// captured (captureTarget would early-return in that case).
 		c.startConsoleCapture(ctx, sess, target)
 		c.applyStealth(ctx, sess, target)
 		eff := c.stealthFor(target)
-		c.mu.Lock()
-		_, overridden := c.stealthOvr[target]
-		c.mu.Unlock()
 		return jsonResult(map[string]any{
 			"targetId":   target,
 			"stealth":    eff,

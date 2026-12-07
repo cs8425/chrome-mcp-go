@@ -7,13 +7,14 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"mcptransport"
 )
 
 var cdpCallTool = &mcptransport.Tool{
 	Name:        "raw_call",
-	Description: "Escape hatch: call any raw Chrome DevTools Protocol method. params is the method's JSON arguments object (optional). Set browser=true to send at the browser endpoint instead of the current tab's session. Returns the raw result JSON (truncated).",
+	Description: "Escape hatch: call any raw Chrome DevTools Protocol method. params is the method's JSON arguments object (optional). Set browser=true to send at the browser endpoint instead of the current tab's session. Returns the raw result JSON (truncated). Stealth: a session call to Runtime.enable re-introduces the page-visible CDP tell — forbidden when stealth is locked server-wide, warned when stealth is on for the tab.",
 	InputSchema: mcptransport.Schema{
 		Type: mcptransport.TypeObject,
 		Properties: map[string]mcptransport.Schema{
@@ -37,6 +38,27 @@ func (c *Core) cdpCall(ctx context.Context, call *mcptransport.Call) (*mcptransp
 	if a.Method == "" {
 		return mcptransport.ResultError("raw_call needs method"), nil
 	}
+	// Stealth guard: Runtime.enable on a page session re-opens the page-visible
+	// V8 serialization tell — detectable beyond the debugger attach that
+	// isAutomatedWithCDP already flags. CDP method dispatch is case-sensitive, so
+	// only the exact "Runtime.enable" can actually flip it; a mis-cased name just
+	// errors at CDP. We match case/whitespace-insensitively anyway so a locked
+	// deployment rejects the intent with a clear message rather than Chrome's
+	// "method not found". Under a stealth lock it is forbidden; otherwise, if this
+	// tab is currently stealthed, the call is allowed (toggling is permitted) but we
+	// reflect the degrade in state and warn — only once it actually succeeds.
+	enableRuntime := !a.Browser && strings.EqualFold(strings.TrimSpace(a.Method), "Runtime.enable")
+	if enableRuntime && c.stealthLock && c.stealth {
+		return mcptransport.ResultError("Runtime.enable is forbidden: stealth is locked server-wide (it would re-introduce the page-visible CDP tell)"), nil
+	}
+	warnDegrade := false
+	var degradeTarget string
+	if enableRuntime {
+		c.mu.Lock()
+		degradeTarget = c.targetID
+		c.mu.Unlock()
+		warnDegrade = c.stealthFor(degradeTarget)
+	}
 	var params any
 	if len(a.Params) > 0 {
 		var m map[string]any
@@ -55,8 +77,13 @@ func (c *Core) cdpCall(ctx context.Context, call *mcptransport.Call) (*mcptransp
 	if err != nil {
 		return mcptransport.ResultError(err.Error()), nil
 	}
-	if len(res) == 0 || string(res) == "{}" {
-		return mcptransport.ResultText("{}"), nil
+	body := "{}"
+	if len(res) > 0 && string(res) != "{}" {
+		body = string(normalizeJSON(res))
 	}
-	return mcptransport.ResultText(c.cap(string(normalizeJSON(res)), 0)), nil
+	if warnDegrade {
+		c.markStealthOff(degradeTarget)
+		body += "\nWARNING: Runtime.enable re-opened the page-visible CDP tell; this tab is now detectable beyond the debugger attach (stealth is off for it until re-toggled)."
+	}
+	return mcptransport.ResultText(c.cap(body, 0)), nil
 }

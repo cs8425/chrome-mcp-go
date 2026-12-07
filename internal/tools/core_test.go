@@ -698,11 +698,10 @@ func TestTabsCloseForgetsBuffers(t *testing.T) {
 	}
 	t.Cleanup(core.Close)
 
-	// Seed per-target capture for a background target.
-	core.appendConsole("T-close", "[log] hello")
-	core.networksMu.Lock()
-	core.networks["T-close"] = []*netRec{{}}
-	core.networksMu.Unlock()
+	// Seed per-target capture (console lines + network records) for a background target.
+	ts := core.target("T-close")
+	ts.appendConsole("[log] hello")
+	ts.appendNet(&netRec{})
 
 	if _, err := core.tabs(ctx, &mcptransport.Call{
 		Arguments: []byte(`{"action":"close","targetId":"T-close"}`),
@@ -710,13 +709,8 @@ func TestTabsCloseForgetsBuffers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	core.consolesMu.Lock()
-	_, hc := core.consoles["T-close"]
-	core.consolesMu.Unlock()
-	core.networksMu.Lock()
-	_, hn := core.networks["T-close"]
-	core.networksMu.Unlock()
-	if hc || hn {
-		t.Fatalf("closed target buffers not cleared: console=%v network=%v", hc, hn)
+	// forget() drops the whole targetState — no per-target entry survives a close.
+	if _, ok := core.lookup("T-close"); ok {
+		t.Fatalf("closed target state not dropped")
 	}
 }

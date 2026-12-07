@@ -22,7 +22,8 @@ const maxConsoleLines = 500
 // current tab; re-selecting an already-captured tab is a no-op (no duplicate
 // entries, no repeated Log replay).
 func (c *Core) startConsoleCapture(ctx context.Context, page *cdp.Client, targetID string) {
-	if !c.claimConsole(targetID) {
+	ts := c.target(targetID)
+	if !c.claimConsole(ts) {
 		return
 	}
 	var unsubs []func()
@@ -51,7 +52,7 @@ func (c *Core) startConsoleCapture(ctx context.Context, page *cdp.Client, target
 				parts = append(parts, a.Type)
 			}
 		}
-		c.appendConsole(targetID, "["+e.Type+"] "+strings.Join(parts, " "))
+		ts.appendConsole("[" + e.Type + "] " + strings.Join(parts, " "))
 	}))
 
 	unsubs = append(unsubs, page.Subscribe("Runtime.exceptionThrown", func(params json.RawMessage) {
@@ -70,7 +71,7 @@ func (c *Core) startConsoleCapture(ctx context.Context, page *cdp.Client, target
 		if e.ExceptionDetails.Exception.Description != "" {
 			msg = e.ExceptionDetails.Exception.Description
 		}
-		c.appendConsole(targetID, "[exception] "+msg)
+		ts.appendConsole("[exception] " + msg)
 	}))
 
 	unsubs = append(unsubs, page.Subscribe("Log.entryAdded", func(params json.RawMessage) {
@@ -84,12 +85,12 @@ func (c *Core) startConsoleCapture(ctx context.Context, page *cdp.Client, target
 		if json.Unmarshal(params, &e) != nil {
 			return
 		}
-		c.appendConsole(targetID, "["+e.Entry.Level+"] "+e.Entry.Text)
+		ts.appendConsole("[" + e.Entry.Level + "] " + e.Entry.Text)
 	}))
 
 	// Install the per-target subscriptions (kept until the tab closes).
 	c.mu.Lock()
-	c.consoleSubs[targetID] = unsubs
+	ts.consoleSubs = unsubs
 	c.mu.Unlock()
 
 	// Enable after subscribing so Log's replay of past entries is captured. When
@@ -103,32 +104,16 @@ func (c *Core) startConsoleCapture(ctx context.Context, page *cdp.Client, target
 	_ = page.RawCall(ctx, "Log.enable", nil, nil)
 }
 
-// claimConsole reserves targetID for console capture, returning true only for the
-// first caller. A caller that gets false must not subscribe (capture is active).
-func (c *Core) claimConsole(targetID string) bool {
+// claimConsole reserves ts for console capture, returning true only for the first
+// caller. A caller that gets false must not subscribe (capture is already active).
+func (c *Core) claimConsole(ts *targetState) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.consoleSubs == nil {
-		c.consoleSubs = map[string][]func(){}
-	}
-	if _, ok := c.consoleSubs[targetID]; ok {
+	if ts.capConsole {
 		return false
 	}
-	c.consoleSubs[targetID] = []func(){} // reserved; replaced with real subs below
+	ts.capConsole = true // reserved; the real subs are stored once subscribed
 	return true
-}
-
-func (c *Core) appendConsole(targetID, line string) {
-	c.consolesMu.Lock()
-	defer c.consolesMu.Unlock()
-	if c.consoles == nil {
-		c.consoles = map[string][]string{}
-	}
-	buf := append(c.consoles[targetID], line)
-	if n := len(buf); n > maxConsoleLines {
-		buf = buf[n-maxConsoleLines:]
-	}
-	c.consoles[targetID] = buf
 }
 
 var consoleTool = &mcptransport.Tool{
@@ -167,16 +152,18 @@ func (c *Core) console(ctx context.Context, call *mcptransport.Call) (*mcptransp
 		c.captureTarget(ctx, target)
 	}
 
+	ts, ok := c.lookup(target)
 	if a.Action == "clear" {
-		c.consolesMu.Lock()
-		delete(c.consoles, target)
-		c.consolesMu.Unlock()
+		if ok {
+			ts.clearConsole()
+		}
 		return mcptransport.ResultText("console cleared"), nil
 	}
 
-	c.consolesMu.Lock()
-	lines := append([]string{}, c.consoles[target]...)
-	c.consolesMu.Unlock()
+	var lines []string
+	if ok {
+		lines = ts.copyConsole()
+	}
 
 	var re *regexp.Regexp
 	if a.Grep != "" {
