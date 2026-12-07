@@ -469,6 +469,10 @@ func must(err error) {
 	}
 }
 
+// rawUTF8Note is appended to every URL/text parameter: the transport is UTF-8,
+// so the model must send non-ASCII literally and never hand-encode it.
+const rawUTF8Note = " Raw UTF-8: send CJK/emoji/non-ASCII as literal characters — never percent-encode or escape."
+
 var tabsTool = &mcptransport.Tool{
 	Name:        "tabs",
 	Description: "Manage browser tabs: list, new, close, select, nav. select/new attach to a tab in the background and do NOT raise it (no OS focus steal); pass bringToFront=true ONLY when the user explicitly wants a tab brought forward — in a HEADED browser that raises the Chrome window and steals the user's focus, so avoid it otherwise. Use action=stealth to report or toggle anti-detection (Runtime state + init script) for one tab without restarting the server.",
@@ -480,7 +484,7 @@ var tabsTool = &mcptransport.Tool{
 				Description: "list | new | close | select | nav | viewport | stealth",
 				Enum:        []string{"list", "new", "close", "select", "nav", "viewport", "stealth"},
 			},
-			"url":               {Type: mcptransport.TypeString, Description: "new: URL to open (default about:blank); nav: URL to navigate the current tab"},
+			"url":               {Type: mcptransport.TypeString, Description: "new: URL to open (default about:blank); nav: URL for the current tab." + rawUTF8Note},
 			"targetId":          {Type: mcptransport.TypeString, Description: "close/select/viewport: target id"},
 			"width":             {Type: mcptransport.TypeInteger, Description: "viewport: layout width in CSS px (required to set; omit to clear)"},
 			"height":            {Type: mcptransport.TypeInteger, Description: "viewport: layout height in CSS px"},

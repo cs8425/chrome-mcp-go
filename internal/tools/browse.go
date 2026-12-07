@@ -176,7 +176,7 @@ var inputTool = &mcptransport.Tool{
 		Type: mcptransport.TypeObject,
 		Properties: map[string]mcptransport.Schema{
 			"selector": {Type: mcptransport.TypeString, Description: "CSS selector of the target element"},
-			"text":     {Type: mcptransport.TypeString, Description: "text to type (omit to just focus)"},
+			"text":     {Type: mcptransport.TypeString, Description: "text to type (omit to just focus)." + rawUTF8Note},
 		},
 		Required: []string{"selector"},
 	},

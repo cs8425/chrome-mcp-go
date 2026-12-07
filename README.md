@@ -70,6 +70,10 @@ For a chord that a page detects via **real** modifier events (or a game polling 
 
 `pointer` (and `interact`'s `click` / `tap`) hold the mouse button down for a human-like **~65 ms** (normal, sd ~15) before releasing — same reasoning as keystrokes. DOM `onclick` fires regardless of timing, but **rAF-polling canvas / WebGL apps and games** that sample pointer-down state once per frame miss an instant `mousePressed`+`mouseReleased` issued in the same frame. Pass `hold` (ms) to override, or `hold: 0` for the old instant down+up. `dblclick` applies the dwell to each press; `hover` is a pure move. `drag` / `swipe` / `pinch` already hold on press and emit interpolated move events, so they are unaffected.
 
+### Text & URLs are UTF-8
+
+Every string argument (`url`, `text`, `selector`, query, grep, …) is **plain UTF-8 and is transmitted verbatim**. Write non-ASCII — CJK, accents, emoji — as literal characters. **Never percent-encode a URL yourself**: pass `https://例え.jp/日本語` directly, not `https://%E4%BE%8B%E3%81%88...`. Hand-built `%XX` / `\u` escaping is almost always miscounted and is a leading cause of 404s — Chrome and these tools handle raw Unicode end to end. The same applies to typed text (`input` and `interact` type): pass Unicode directly.
+
 ## Build
 
 ```sh

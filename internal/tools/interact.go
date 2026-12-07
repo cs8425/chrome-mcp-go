@@ -908,7 +908,7 @@ var interactStepProps = map[string]mcptransport.Schema{
 	"angle":    {Type: mcptransport.TypeNumber, Description: "rotate: rotation angle in degrees"},
 	"double":   {Type: mcptransport.TypeBoolean, Description: "click: double click"},
 	"button":   {Type: mcptransport.TypeString, Description: "click button: left|right|middle", Enum: []string{"left", "right", "middle"}},
-	"text":     {Type: mcptransport.TypeString, Description: "type: text to insert (any Unicode; uses Input.insertText)"},
+	"text":     {Type: mcptransport.TypeString, Description: "type: text to insert — raw UTF-8, CJK/emoji sent as-is, never percent-encoded (uses Input.insertText)"},
 	"key":      {Type: mcptransport.TypeString, Description: "key: key name (Enter, Tab, Escape, ArrowUp, F1-F12, ...) or a single char"},
 	"mods":     {Type: mcptransport.TypeArray, Items: &mcptransport.Schema{Type: mcptransport.TypeString}, Description: "key modifiers: ctrl|shift|alt|meta"},
 	"hold":     {Type: mcptransport.TypeNumber, Description: "hold duration (ms): for key = keystroke dwell before keyUp; for click = mouse-down time before release. Omit for a human-like ~90ms (key) / ~65ms (click); 0 = instant down+up. keydown/keyup manage their own timing."},
@@ -916,7 +916,7 @@ var interactStepProps = map[string]mcptransport.Schema{
 	"dy":       {Type: mcptransport.TypeNumber, Description: "scroll: vertical delta px (positive=down)"},
 	"ms":       {Type: mcptransport.TypeNumber, Description: "wait: fixed milliseconds"},
 	"gone":     {Type: mcptransport.TypeBoolean, Description: "wait: wait for selector/text to be absent"},
-	"url":      {Type: mcptransport.TypeString, Description: "wait: URL substring to appear"},
+	"url":      {Type: mcptransport.TypeString, Description: "wait: URL substring to appear." + rawUTF8Note},
 	"timeout":  {Type: mcptransport.TypeNumber, Description: "wait: deadline seconds (default 8)"},
 	"motion": {
 		Type: mcptransport.TypeObject,

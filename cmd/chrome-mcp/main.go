@@ -68,7 +68,7 @@ func main() {
 	srv := &mcptransport.Server{
 		Name:           "chrome-mcp",
 		Version:        serverVersion,
-		Instructions:   "Chrome DevTools MCP server (pure Go).",
+		Instructions:   "All string arguments accept raw UTF-8: send CJK/emoji as literal characters and never percent-encode or escape — hand-built %XX breaks URLs and causes 404s.",
 		Reg:            reg,
 		Origin:         map[string]bool{"*": true},
 		RequestTimeout: time.Duration(cfg.RequestTimeoutSec) * time.Second,

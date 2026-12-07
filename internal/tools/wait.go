@@ -44,7 +44,7 @@ var waitTool = &mcptransport.Tool{
 			"selector": {Type: mcptransport.TypeString, Description: "selector: CSS selector to wait for"},
 			"gone":     {Type: mcptransport.TypeBoolean, Description: "selector/text: wait for it to be ABSENT instead of present"},
 			"text":     {Type: mcptransport.TypeString, Description: "text: substring to wait for in the page's outer HTML"},
-			"url":      {Type: mcptransport.TypeString, Description: "url: substring the current tab URL must contain"},
+			"url":      {Type: mcptransport.TypeString, Description: "url: substring the current tab URL must contain." + rawUTF8Note},
 			"timeout":  {Type: mcptransport.TypeNumber, Description: "deadline in seconds (default 8)"},
 		},
 		Required: []string{"action"},
